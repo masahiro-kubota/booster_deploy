@@ -139,10 +139,28 @@ class K1PikachuIdleControllerCfg(K1FightCurrentTrainControllerCfg):
         self.mujoco.init_quat = [0.99647439, -0.00771415, 0.08354028, 0.00064671]
 
 
+@configclass
+class K1PikachuIdleScale0842ControllerCfg(K1PikachuIdleControllerCfg):
+    """コスチューム質量込みで再学習したidle方策(2026-08-25)。
+
+    基底は k1_pikachu_idle と同じ K1PikachuIdleControllerCfg にする。
+    チェックポイントとモーションのみ差し替え、初期姿勢(mujoco.init_*)は
+    無コスチューム版を流用する(この方策専用の初期姿勢は未検証)。
+    """
+
+    def __post_init__(self):
+        super().__post_init__()
+        self.policy.motion_path = (
+            "motions/k1_pikachu_idle_scale0842_pingpong_tile3_blender50_grounded_hold0p5.npz"
+        )
+        self.policy.checkpoint_path = "models/k1_pikachu_idle_scale0842_model_6000.pt"
+
+
 register_task("k1_mj2", K1MJ2ControllerCfg())
 register_task("k1_fight", K1FightControllerCfg())
 register_task("k1_fight_official", K1FightOfficialControllerCfg())
 register_task("k1_fight_current_train", K1FightCurrentTrainControllerCfg())
 register_task("k1_kimodo_output", K1KimodoOutputControllerCfg())
 register_task("k1_pikachu_idle", K1PikachuIdleControllerCfg())
+register_task("k1_pikachu_idle_scale0842", K1PikachuIdleScale0842ControllerCfg())
 register_task("k1_beyondmimic_joystick", K1BeyondMimicDiffusionJoystickControllerCfg())
