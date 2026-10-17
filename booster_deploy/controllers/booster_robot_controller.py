@@ -535,22 +535,34 @@ class BoosterRobotController(BaseController):
         self.portal.exit_event.set()
 
     def run(self):
-        self.update_state()
-        if self.vel_command is not None:
-            self.update_vel_command()
-        self.start()
-        next_inference_time = self.portal.timer.get_time()
-        while self.is_running and not self.portal.exit_event.is_set():
-            if self.portal.timer.get_time() < next_inference_time:
-                time.sleep(0.0002)
-                continue
-            next_inference_time += self.cfg.policy_dt
+        from ..utils.motion_trace import MotionTrace
 
+        trace = None
+        try:
+            trace = MotionTrace.from_environment(self)
             self.update_state()
             if self.vel_command is not None:
                 self.update_vel_command()
-            self.portal.metrics["policy_step"].mark()
-            dof_targets = self.policy_step()
-            self.ctrl_step(dof_targets)
+            self.start()
+            next_inference_time = self.portal.timer.get_time()
+            while self.is_running and not self.portal.exit_event.is_set():
+                if self.portal.timer.get_time() < next_inference_time:
+                    time.sleep(0.0002)
+                    continue
+                next_inference_time += self.cfg.policy_dt
 
-        self.portal.exit_event.set()
+                state_read_ns = time.time_ns() if trace else 0
+                self.update_state()
+                if self.vel_command is not None:
+                    self.update_vel_command()
+                frame = self.policy.current_frame if trace else 0
+                self.portal.metrics["policy_step"].mark()
+                dof_targets = self.policy_step()
+                publish_begin_ns = time.time_ns() if trace else 0
+                self.ctrl_step(dof_targets)
+                if trace:
+                    trace.record(frame, state_read_ns, publish_begin_ns, time.time_ns())
+        finally:
+            self.portal.exit_event.set()
+            if trace:
+                trace.close()
