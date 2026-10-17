@@ -1,0 +1,42 @@
+{
+  "schema_version": 1,
+  "motion_id": "k1_pikachu_idle_scale0842_pingpong_tile3_blender50_grounded_hold0p5",
+  "motion_sha256": "018b796f062245bd49df56cde4625301830b9e5f2fb7c62288c4fb0cf82baa6c",
+  "frame_count": 664,
+  "fps": 50.0,
+  "segments": [
+    {
+      "name": "lead_hold",
+      "kind": "hold",
+      "start_frame": 0,
+      "end_frame_exclusive": 25
+    },
+    {
+      "name": "cycle_1",
+      "kind": "cycle",
+      "cycle_index": 0,
+      "start_frame": 25,
+      "end_frame_exclusive": 230
+    },
+    {
+      "name": "cycle_2",
+      "kind": "cycle",
+      "cycle_index": 1,
+      "start_frame": 230,
+      "end_frame_exclusive": 435
+    },
+    {
+      "name": "cycle_3",
+      "kind": "cycle",
+      "cycle_index": 2,
+      "start_frame": 435,
+      "end_frame_exclusive": 640
+    },
+    {
+      "name": "tail_hold",
+      "kind": "hold",
+      "start_frame": 640,
+      "end_frame_exclusive": 664
+    }
+  ]
+}

@@ -1,6 +1,8 @@
-# Task-specific models and data (stored per robot/task)
-tasks/*/models/
-tasks/*/motions/
+# Task-specific models and data (stored per robot/task). The Pikachu ones are tracked, so that K1 runs them as pulled.
+tasks/*/models/*
+tasks/*/motions/*
+!tasks/beyond_mimic/models/k1_pikachu_*
+!tasks/beyond_mimic/motions/k1_pikachu_*
 logs/
 MUJOCO_LOG.TXT
 
@@ -11,3 +13,6 @@ __pycache__/
 *.pyc
 *.pyo
 *.pyd
+
+# The virtual environment K1 makes in its checkout (booster_experiments scripts/launch_deploy.sh setup)
+.venv/
