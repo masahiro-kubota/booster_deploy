@@ -1,7 +1,11 @@
 [flake8]
-max-line-length = 80
+max-line-length = 120
 exclude =
     booster_deploy/utils/isaaclab,
+    # copies kept identical to their sources (booster_train, booster_experiments)
+    booster_deploy/utils/motion_trace.py,
+    tasks/pikachu_idle_shuffle/reference.py,
+    tasks/pikachu_shuffle_walk/gait.py,
     .git,
     __pycache__,
     build,

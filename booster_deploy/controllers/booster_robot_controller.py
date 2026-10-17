@@ -310,7 +310,7 @@ class BoosterRobotPortal:
             self.logger.info("Waiting for '/joint_ctrl' subscriber, retry in 0.5s")
             time.sleep(0.5)
 
-        self.logger.info("Subscriber found, starting control loop")        
+        self.logger.info("Subscriber found, starting control loop")
 
         prepare_state = self.robot.cfg.prepare_state
         init_joint_pos = self.synced_state.read()[0]['joint_pos']

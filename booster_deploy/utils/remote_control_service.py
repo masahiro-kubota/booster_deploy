@@ -72,8 +72,10 @@ class RemoteControlService:
         if hasattr(self, "joystick") and getattr(self, "joystick") is not None:
             return "Joystick left axis for forward/backward/left/right, right axis for rotation left/right"
         if self.ros_node is not None:
-            return "Remote controller topic or keyboard 'w'/'s'/'a'/'d'/'q'/'e' controls velocity, press 'Space' to stop."
-        return "Press keyboard 'w'/'s' to increase/decrease vx; Press 'a'/'d' to increase/decrease vy; Press 'q'/'e' to increase/decrease vyaw, press 'Space' to stop."
+            return ("Remote controller topic or keyboard 'w'/'s'/'a'/'d'/'q'/'e' controls velocity, "
+                    "press 'Space' to stop.")
+        return ("Press keyboard 'w'/'s' to increase/decrease vx; Press 'a'/'d' to increase/decrease vy; "
+                "Press 'q'/'e' to increase/decrease vyaw, press 'Space' to stop.")
 
     def get_custom_mode_operation_hint(self) -> str:
         if hasattr(self, "joystick") and getattr(self, "joystick") is not None:
