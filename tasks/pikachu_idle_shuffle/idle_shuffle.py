@@ -40,11 +40,15 @@ TILT_STOP_RAD = 0.7    # stop the policy beyond this torso tilt (the robot contr
 ARMS = ["ALeft_Shoulder_Pitch", "Left_Shoulder_Roll", "Left_Elbow_Pitch", "Left_Elbow_Yaw",
         "ARight_Shoulder_Pitch", "Right_Shoulder_Roll", "Right_Elbow_Pitch", "Right_Elbow_Yaw"]
 ARM_MARGIN = math.radians(3.0)
-# The prepare pose pulls Right_Ankle_Roll back from its limit (0.344 of 0.345 in the Idle frame 0 pose). On 2026-10-17
-# K1 reached that pose in the air on the prepare gains (ankles kp 250, kd 5) and the right ankle roll shook at 26 Hz
-# with both ankle motors saturated; the left ankle roll (at -0.22) stayed still. Lowering the ankle gains instead keeps
-# K1 from standing on the pose (MuJoCo, --start crane). The policy starts from here and takes the ankle back.
-PREPARE_RIGHT_ANKLE_ROLL = 0.30
+# On 2026-10-17 K1 reached the Idle frame 0 pose in the air on the prepare gains (ankles kp 250, kd 5) and the right
+# ankle roll, at 0.344 of its 0.345 limit, shook at 26 Hz with both ankle motors saturated; the left ankle roll (at
+# -0.22) stayed still. Whether the gain or the angle near the limit caused it is not known, so the prepare pose lowers
+# both: the ankles hold on kp 150 and Right_Ankle_Roll at 0.28. K1 still stands on the pose (MuJoCo, --start crane,
+# 10 s and 30 s holds); at kp 70 it no longer does, and below kp 250 the load pushes the right ankle roll outward (0.307
+# on the floor here). The policy starts from here and takes the ankle back within 0.1 s.
+PREPARE_ANKLE_KP, PREPARE_ANKLE_KD = 150.0, 5.0
+PREPARE_ANKLES = ["Left_Ankle_Pitch", "Left_Ankle_Roll", "Right_Ankle_Pitch", "Right_Ankle_Roll"]
+PREPARE_RIGHT_ANKLE_ROLL = 0.28
 # K1_22dof.urdf of booster_assets (sha256 9312ecc9dbd24242...)
 ARM_LIMITS = {
     "ALeft_Shoulder_Pitch": (-3.316, 1.22), "Left_Shoulder_Roll": (-1.74, 1.57),
@@ -230,7 +234,8 @@ class K1PikachuIdleShuffleControllerCfg(ControllerCfg):
     held (as a figure is stood up), and A starts the policy (scripts/check_idle_shuffle_mujoco.py --start crane).
     Moving to the pose on the floor tips the robot over, because the feet would have to spread on the ground
     (--start prepare); starting the policy from K1's generic prepare pose fell after a 2 s wait (--start prepare
-    --prepare-pose generic). The prepare pose holds Right_Ankle_Roll at PREPARE_RIGHT_ANKLE_ROLL, inside its limit."""
+    --prepare-pose generic). The prepare pose holds Right_Ankle_Roll at PREPARE_RIGHT_ANKLE_ROLL, inside its limit, and
+    the ankles on PREPARE_ANKLE_KP and PREPARE_ANKLE_KD instead of K1's prepare gains."""
     vel_command: VelocityCommandCfg = VelocityCommandCfg(vx_max=0.06, vy_max=0.04, vyaw_max=0.2)
     policy: IdleShufflePolicyCfg = IdleShufflePolicyCfg()
     mujoco: MujocoControllerCfg = MujocoControllerCfg(
@@ -244,8 +249,12 @@ class K1PikachuIdleShuffleControllerCfg(ControllerCfg):
             stiffness[i], damping[i] = NECK_KP, NECK_KD
         prepare_pos = list(IDLE_JOINT_POS)
         prepare_pos[base.joint_names.index("Right_Ankle_Roll")] = PREPARE_RIGHT_ANKLE_ROLL
+        prepare_kp, prepare_kd = list(base.prepare_state.stiffness), list(base.prepare_state.damping)
+        for joint in PREPARE_ANKLES:
+            i = base.joint_names.index(joint)
+            prepare_kp[i], prepare_kd[i] = PREPARE_ANKLE_KP, PREPARE_ANKLE_KD
         self.robot = base.replace(
             joint_stiffness=stiffness, joint_damping=damping, default_joint_pos=list(IDLE_JOINT_POS),
             mjcf_path=os.path.join(DATA, "K1_22dof_head_v1.xml"),
-            prepare_state=base.prepare_state.replace(joint_pos=prepare_pos))
+            prepare_state=base.prepare_state.replace(joint_pos=prepare_pos, stiffness=prepare_kp, damping=prepare_kd))
         super().__post_init__()
