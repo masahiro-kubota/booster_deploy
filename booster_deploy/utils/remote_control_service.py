@@ -201,10 +201,11 @@ class RemoteControlService:
                 self.vy = -float(msg.lx) * self.config.max_vy
                 self.vyaw = -float(msg.rx) * self.config.max_vyaw
 
+                # As the right stick: right turns clockwise (negative yaw rate), left counterclockwise.
                 if msg.hat_r:
-                    self.vyaw = self.config.max_vyaw * 0.5
-                elif msg.hat_l:
                     self.vyaw = -self.config.max_vyaw * 0.5
+                elif msg.hat_l:
+                    self.vyaw = self.config.max_vyaw * 0.5
                 if msg.hat_u:
                     self.vx = self.config.max_vx * 0.5
                 elif msg.hat_d:
