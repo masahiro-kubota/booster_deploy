@@ -16,7 +16,14 @@ class MujocoController(BaseController):
         super().__init__(cfg)
 
         mjcf_path = self._expand_assets_placeholder(self.robot.cfg.mjcf_path)
-        self.mj_model = mujoco.MjModel.from_xml_path(mjcf_path)
+        with open(mjcf_path) as f:
+            mjcf = f.read()
+        if "{BOOSTER_ASSETS_DIR}" in mjcf:
+            # a task's own MJCF that takes its meshes from booster_assets
+            self.mj_model = mujoco.MjModel.from_xml_string(
+                self._expand_assets_placeholder(mjcf))
+        else:
+            self.mj_model = mujoco.MjModel.from_xml_path(mjcf_path)
         self.mj_model.opt.timestep = self.cfg.mujoco.physics_dt
         self.decimation = self.cfg.mujoco.decimation
         self.mj_data = mujoco.MjData(self.mj_model)
