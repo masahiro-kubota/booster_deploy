@@ -66,6 +66,8 @@ class BoosterRobotPortal:
         logging.basicConfig(level=logging.INFO)
         self.logger = logging.getLogger(__name__)
 
+        if not rclpy.ok():
+            rclpy.init()
         self.remoteControlService = RemoteControlService()
         # Use multiprocessing.Event for inter-process communication
         self.exit_event = mp.Event()
@@ -90,7 +92,6 @@ class BoosterRobotPortal:
         self.low_state_thread = None
         self.low_cmd_process: mp.Process | None = None
 
-        rclpy.init()
         # Initialize communication. Callbacks may start immediately and
         # reference `is_running` and `exit_event`, so ensure those are set.
         self._init_communication()
@@ -457,8 +458,8 @@ class BoosterRobotPortal:
                 time.sleep(0.1)
 
         # exit and switch to walking mode
-        self.logger.info("Exiting controller, switching to walking mode...")
-        self.client.ChangeMode(RobotMode.kWalking)
+        self.logger.info("Exiting controller, switching to damping mode...")
+        self.client.ChangeMode(RobotMode.kDamping)
 
     def __enter__(self) -> BoosterRobotPortal:
         return self
