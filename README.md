@@ -76,6 +76,30 @@ Booster Deploy is a lightweight deployment framework that supports running contr
    python3 scripts/deploy.py --task <TASK_NAME>
    ```
 
+### This fork on K1 (Pikachu)
+
+K1 runs this fork's `main` as pulled, nothing else: `scripts/launch_deploy.sh` of booster_experiments clones it once
+(`setup`), pulls it before every launch, refuses a checkout with local changes and records the commit of each trial.
+What the robot needs is therefore committed here:
+
+- the genuine controller is read from the ROS topic `/remote_controller_state` (X enters CUSTOM, A starts the policy,
+  sticks give the velocity command) as well as from a gamepad or the keyboard, and the controller exits to DAMP;
+- the Pikachu models and motions are tracked (`tasks/beyond_mimic/models|motions/k1_pikachu_*`,
+  `tasks/pikachu_idle_shuffle/data/`);
+- `tasks/k1_idle_kd_experiment`: the 2026-09-25 Idle tasks with the experimental ankle damping;
+- `tasks/pikachu_idle_shuffle`: one policy for the Idle motion and the shuffle walk (`k1_pikachu_idle_shuffle`), with the
+  Pikachu head v1 on. Its prepare pose is the Idle frame 0 pose: press X while K1 hangs from the crane, lower it while a
+  person sets it down so that it stands on its own with the joints held, then press A. Check it in MuJoCo with
+  `scripts/check_idle_shuffle_mujoco.py` (`--start crane` follows this procedure);
+- `k1_pikachu_neck_check` (same package): the other joints hold the Idle pose and only the neck moves (yaw 15 deg
+  left and right, pitch to level and back, small yaw steps) with the policy's neck gains, while K1 hangs, to check the
+  neck with the heavy head before the policy runs (`--task neck_check --start hang` in MuJoCo);
+- `booster_deploy/utils/motion_trace.py` records the Idle phase of the BeyondMimic Idle tasks when
+  `BOOSTER_MOTION_PHASE_MANIFEST` is set (the same file as booster_experiments' `runtime_trace.py`).
+
+`reference.py` and `tasks/pikachu_shuffle_walk/gait.py` are copied unchanged from booster_train, and `motion_trace.py`
+from booster_experiments; flake8 skips them.
+
 
 ## Repository Layout
 
