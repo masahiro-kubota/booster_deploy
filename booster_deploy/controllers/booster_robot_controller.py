@@ -347,10 +347,13 @@ class BoosterRobotPortal:
     def start_rl_gait_conditionally(self):
         """Start RL gait and spawn inference process and publisher thread."""
         print(f"{self.remoteControlService.get_rl_gait_operation_hint()}")
+        # Keep publishing the prepare pose until A: K1 drops every joint to zero torque about 1 s after the last
+        # /joint_ctrl (seen on 2026-10-17), so a robot set down on the pose would fold before the policy starts.
         while not self.exit_event.is_set():
             if self.remoteControlService.start_rl_gait():
                 break
-            time.sleep(0.1)
+            self.low_cmd_publisher.publish(self.low_cmd)
+            time.sleep(0.02)
 
         if self.exit_event.is_set():
             return False
