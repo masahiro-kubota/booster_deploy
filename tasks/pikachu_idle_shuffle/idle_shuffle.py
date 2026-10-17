@@ -40,6 +40,11 @@ TILT_STOP_RAD = 0.7    # stop the policy beyond this torso tilt (the robot contr
 ARMS = ["ALeft_Shoulder_Pitch", "Left_Shoulder_Roll", "Left_Elbow_Pitch", "Left_Elbow_Yaw",
         "ARight_Shoulder_Pitch", "Right_Shoulder_Roll", "Right_Elbow_Pitch", "Right_Elbow_Yaw"]
 ARM_MARGIN = math.radians(3.0)
+# The prepare pose pulls Right_Ankle_Roll back from its limit (0.344 of 0.345 in the Idle frame 0 pose). On 2026-10-17
+# K1 reached that pose in the air on the prepare gains (ankles kp 250, kd 5) and the right ankle roll shook at 26 Hz
+# with both ankle motors saturated; the left ankle roll (at -0.22) stayed still. Lowering the ankle gains instead keeps
+# K1 from standing on the pose (MuJoCo, --start crane). The policy starts from here and takes the ankle back.
+PREPARE_RIGHT_ANKLE_ROLL = 0.30
 # K1_22dof.urdf of booster_assets (sha256 9312ecc9dbd24242...)
 ARM_LIMITS = {
     "ALeft_Shoulder_Pitch": (-3.316, 1.22), "Left_Shoulder_Roll": (-1.74, 1.57),
@@ -225,7 +230,7 @@ class K1PikachuIdleShuffleControllerCfg(ControllerCfg):
     held (as a figure is stood up), and A starts the policy (scripts/check_idle_shuffle_mujoco.py --start crane).
     Moving to the pose on the floor tips the robot over, because the feet would have to spread on the ground
     (--start prepare); starting the policy from K1's generic prepare pose fell after a 2 s wait (--start prepare
-    --prepare-pose generic)."""
+    --prepare-pose generic). The prepare pose holds Right_Ankle_Roll at PREPARE_RIGHT_ANKLE_ROLL, inside its limit."""
     vel_command: VelocityCommandCfg = VelocityCommandCfg(vx_max=0.06, vy_max=0.04, vyaw_max=0.2)
     policy: IdleShufflePolicyCfg = IdleShufflePolicyCfg()
     mujoco: MujocoControllerCfg = MujocoControllerCfg(
@@ -237,8 +242,10 @@ class K1PikachuIdleShuffleControllerCfg(ControllerCfg):
         for joint in NECK_TARGET_CLIP:
             i = base.joint_names.index(joint)
             stiffness[i], damping[i] = NECK_KP, NECK_KD
+        prepare_pos = list(IDLE_JOINT_POS)
+        prepare_pos[base.joint_names.index("Right_Ankle_Roll")] = PREPARE_RIGHT_ANKLE_ROLL
         self.robot = base.replace(
             joint_stiffness=stiffness, joint_damping=damping, default_joint_pos=list(IDLE_JOINT_POS),
             mjcf_path=os.path.join(DATA, "K1_22dof_head_v1.xml"),
-            prepare_state=base.prepare_state.replace(joint_pos=list(IDLE_JOINT_POS)))
+            prepare_state=base.prepare_state.replace(joint_pos=prepare_pos))
         super().__post_init__()
