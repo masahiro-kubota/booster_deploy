@@ -1,5 +1,6 @@
 from __future__ import annotations
 import logging
+import os
 import signal
 import time
 import threading
@@ -11,8 +12,8 @@ import torch
 
 import rclpy
 from rclpy.executors import SingleThreadedExecutor, ExternalShutdownException
-from rclpy.qos import QoSProfile, ReliabilityPolicy, HistoryPolicy
-from booster_interface.msg import LowState, LowCmd, MotorCmd
+from rclpy.qos import QoSProfile, ReliabilityPolicy, HistoryPolicy, DurabilityPolicy
+from booster_interface.msg import LowState, LowCmd, MotorCmd, RobotStatesMsg
 
 from booster_robotics_sdk_python import (  # type: ignore
     B1LocoClient,
@@ -30,6 +31,14 @@ from ..utils.remote_control_service import RemoteControlService
 logger = logging.getLogger("booster_deploy")
 logging.basicConfig(
     level=logging.INFO, format="[%(asctime)s] %(levelname)s %(message)s")
+
+MODE_CUSTOM = 3           # /robot_states current_mode in CUSTOM (0 DAMP, 1 PREP)
+CUSTOM_CONFIRM_S = 2.0    # after the move to the prepare pose, how long to wait for K1 to report CUSTOM
+POLICY_STALL_S = 2.0      # a running policy that has not stepped for this long is reported
+POLICY_START_S = 5.0      # ... and one that has not made its first step this long after A (model loading)
+ROBOT_STATES_STALE_S = 1.5  # /robot_states comes at 2 Hz; a mode older than this is not known any more
+POLICY_JOIN_S = 4.0       # how long a stopped policy gets to end by itself (MotionTrace waits up to 2 s to close)
+READERS_WAIT_S = 2.0      # how long an X waits for the /joint_ctrl readers before it is refused
 
 
 class CountTimer:
@@ -71,17 +80,21 @@ class BoosterRobotPortal:
         self.remoteControlService = RemoteControlService()
         # Use multiprocessing.Event for inter-process communication
         self.exit_event = mp.Event()
+        # A shared byte, 1 while the inference process should run; 0 ends the run (and the deploy waits for X again)
+        # without exiting. Not an mp.Event: the inference process checks it every step, and one killed while
+        # holding an Event's lock would leave the portal blocked on that lock.
+        self.policy_run = mp.RawValue("b", 0)
+        # K1's mode from /robot_states (2 Hz); None until the first message (and in simulators without the topic).
+        self.robot_mode: int | None = None
+        self.robot_mode_time: float | None = None   # time.monotonic() of the latest /robot_states
+        self.custom_reported = False                # K1 reported CUSTOM since the latest X
+        self.joint_ctrl_readers = 1                 # /joint_ctrl readers an X waits for (more with a recorder)
         self.is_running = True
         self.timer = CountTimer(
             self.cfg.booster.low_state_dt, use_sim_time=use_sim_time)
 
-        def signal_handler(sig, frame):
-            if mp.current_process().name == "MainProcess":
-                print("\nKeyboard interrupt received. Shutting down...")
-            self.exit_event.set()
-
         # Register signal handler
-        signal.signal(signal.SIGINT, signal_handler)
+        signal.signal(signal.SIGINT, self._on_sigint)
 
         self._init_synced_buffer()
         self._init_metrics()
@@ -95,6 +108,24 @@ class BoosterRobotPortal:
         # Initialize communication. Callbacks may start immediately and
         # reference `is_running` and `exit_event`, so ensure those are set.
         self._init_communication()
+
+    def _on_sigint(self, sig, frame):
+        """Ctrl+C, or pkill -INT on the deploy, which reaches the forked inference process as well.
+
+        In the inference process it only ends the run: that process exits right after, and a thread left there to
+        set exit_event could die holding the Event's lock, which it shares with the portal. In the portal it runs in
+        the main thread between two of its steps, maybe inside exit_event.is_set() holding that lock (not
+        reentrant); so it writes the run flag and hands exit_event.set() to a thread, which takes the lock once the
+        main thread lets it go. The message comes last and may fail: Ctrl+C in the terminal also stops the tee that
+        reads the deploy's output, and a print() interrupted inside another print() raises."""
+        self.policy_run.value = 0
+        if mp.current_process().name != "MainProcess":
+            return
+        threading.Thread(target=self.exit_event.set, daemon=True).start()
+        try:
+            os.write(2, b"\nKeyboard interrupt received. Shutting down...\n")
+        except OSError:
+            pass
 
     def _init_synced_buffer(self):
         action_dtype = np.dtype(
@@ -184,6 +215,18 @@ class BoosterRobotPortal:
                     history=HistoryPolicy.KEEP_LAST,
                 ),
             )
+            # K1 publishes /robot_states reliable and transient local, so the last mode arrives at once.
+            low_state_node.create_subscription(
+                RobotStatesMsg,
+                "/robot_states",
+                self._robot_states_handler,
+                QoSProfile(
+                    depth=1,
+                    reliability=ReliabilityPolicy.RELIABLE,
+                    durability=DurabilityPolicy.TRANSIENT_LOCAL,
+                    history=HistoryPolicy.KEEP_LAST,
+                ),
+            )
 
             executor = SingleThreadedExecutor()
             executor.add_node(low_state_node)
@@ -218,6 +261,32 @@ class BoosterRobotPortal:
             daemon=True,
         )
         self.low_state_thread.start()
+
+    def _robot_states_handler(self, msg: RobotStatesMsg):
+        mode = int(msg.current_mode)
+        if mode != self.robot_mode:
+            self.logger.info(f"K1 mode {self.robot_mode} -> {mode}")
+        self.robot_mode, self.robot_mode_time = mode, time.monotonic()
+        if mode == MODE_CUSTOM:
+            self.custom_reported = True
+
+    def _fresh_mode(self) -> int | None:
+        """K1's mode, or None when /robot_states never came or stopped coming (older than ROBOT_STATES_STALE_S)."""
+        if self.robot_mode_time is None or time.monotonic() - self.robot_mode_time > ROBOT_STATES_STALE_S:
+            return None
+        return self.robot_mode
+
+    def _mode_stale(self) -> bool:
+        """/robot_states came once and has stopped: the deploy can no longer notice L2 + Back."""
+        return self.robot_mode_time is not None and self._fresh_mode() is None
+
+    def _left_custom(self) -> bool:
+        """K1 reports a mode other than CUSTOM after it reported CUSTOM since the latest X, as after the operator's
+        L2 + Back. On the robot, X has already waited for that report; a simulator whose /robot_states does not
+        follow ChangeMode never leaves. K1's protections can drop joints without changing the mode (2026-10-18), so
+        this does not see those; booster_experiments' k1_motor_diag reports them."""
+        mode = self._fresh_mode()
+        return self.custom_reported and mode is not None and mode != MODE_CUSTOM
 
     def _low_state_handler(self, low_state_msg: LowState):
         self.metrics["low_state_handler"].mark()
@@ -267,15 +336,12 @@ class BoosterRobotPortal:
 
     def create_low_cmd_publisher(self, name):
         self.publish_node = rclpy.create_node(name)
-        publisher = self.publish_node.create_publisher(
-            LowCmd,
-            "joint_ctrl",
-            QoSProfile(
-                depth=1,
-                reliability=ReliabilityPolicy.RELIABLE,
-                history=HistoryPolicy.KEEP_LAST
-            )
+        self._low_cmd_qos = QoSProfile(
+            depth=1,
+            reliability=ReliabilityPolicy.RELIABLE,
+            history=HistoryPolicy.KEEP_LAST
         )
+        publisher = self.publish_node.create_publisher(LowCmd, "joint_ctrl", self._low_cmd_qos)
         self.low_cmd_publisher = publisher
 
         # construct low_cmd struct
@@ -296,21 +362,67 @@ class BoosterRobotPortal:
 
         return publisher
 
-    def start_custom_mode_conditionally(self):
+    def _renew_low_cmd_publisher(self) -> None:
+        """Give the portal a new /joint_ctrl writer after a policy run.
+
+        The forked inference process published on its copy of the writer and moved that copy's sequence numbers on,
+        while the portal's copy kept the old ones; readers drop samples numbered at or below what they already
+        received from a writer, so K1 would drop the portal's next commands. A new writer starts its own numbers.
+        The next X waits until the new writer has as many readers as the old one: a recorder on /joint_ctrl can
+        match it before K1 does.
+        """
+        self.joint_ctrl_readers = max(1, self.low_cmd_publisher.get_subscription_count())
+        self.publish_node.destroy_publisher(self.low_cmd_publisher)
+        self.low_cmd_publisher = self.publish_node.create_publisher(LowCmd, "joint_ctrl", self._low_cmd_qos)
+
+    def start_custom_mode_conditionally(self) -> bool | None:
+        """Wait for X, move to the prepare pose and confirm CUSTOM.
+
+        True once K1 is in CUSTOM on the prepare pose, False on exit, None when the X is refused: the caller waits
+        for X again. X is refused on the robot without a current /robot_states, when /joint_ctrl does not get its
+        readers within READERS_WAIT_S, and when K1 does not enter CUSTOM (K1 refuses it on a low battery). X works
+        from DAMP as well as from PREP; from DAMP the joints move from where they hang.
+        """
+        # Drop X and A presses latched while the previous run was going, so that only a new X starts this one.
+        self.remoteControlService.start_custom_mode()
+        self.remoteControlService.start_rl_gait()
         print(f"{self.remoteControlService.get_custom_mode_operation_hint()}")
+        warned = False
         while not self.exit_event.is_set():
             if self.remoteControlService.start_custom_mode():
                 break
+            if self._fresh_mode() == MODE_CUSTOM and not warned:
+                warned = True
+                self.logger.warning("K1 is in CUSTOM while the deploy waits for X (it entered CUSTOM late or was "
+                                    "left there, with nothing commanding it); press L2 + Back, then X")
             time.sleep(0.1)
 
         if self.exit_event.is_set():
             return False
 
-        while rclpy.ok() and self.low_cmd_publisher.get_subscription_count() == 0:
+        if self._fresh_mode() is None and not self.timer.use_sim_time:
+            # Without K1's mode the deploy can neither confirm CUSTOM nor notice L2 + Back.
+            self.logger.warning("no current /robot_states from K1, so CUSTOM cannot be confirmed; press X again")
+            return None
+
+        # Wait for the readers only briefly, so that an X never changes the mode later by itself (K1's reader is
+        # gone while booster-daemon restarts).
+        deadline = time.monotonic() + READERS_WAIT_S
+        while rclpy.ok() and (readers := self.low_cmd_publisher.get_subscription_count()) < self.joint_ctrl_readers:
+            if self.exit_event.is_set():
+                return False
+            if time.monotonic() > deadline:
+                self.logger.warning(f"'/joint_ctrl' has {readers} of the {self.joint_ctrl_readers} readers it had "
+                                    "(K1's booster-daemon down, or a recorder or k1-motor-diag stopped); press X "
+                                    "again, or restart the deploy if one of them was stopped for good")
+                return None
             self.logger.info("Waiting for '/joint_ctrl' subscriber, retry in 0.5s")
             time.sleep(0.5)
+        if self.exit_event.is_set():
+            return False
 
         self.logger.info("Subscriber found, starting control loop")
+        self.custom_reported = False
 
         prepare_state = self.robot.cfg.prepare_state
         init_joint_pos = self.synced_state.read()[0]['joint_pos']
@@ -340,24 +452,64 @@ class BoosterRobotPortal:
                 self.motor_cmd[j].q = trans[i][j]
             self.low_cmd_publisher.publish(self.low_cmd)
             while self.timer.get_time() < start_time + (i + 1) * 0.002:
+                # On exit the /low_state handler stops, and with it a simulator's clock
+                if self.exit_event.is_set():
+                    return False
                 time.sleep(0.0002)
+
+        # On the robot, wait for K1 to report CUSTOM (simulators may have no /robot_states)
+        deadline = time.monotonic() + CUSTOM_CONFIRM_S
+        while not self.timer.use_sim_time and self._fresh_mode() != MODE_CUSTOM:
+            if self.exit_event.is_set():
+                return False
+            if time.monotonic() > deadline:
+                if (mode := self._fresh_mode()) is None:
+                    self.logger.warning("/robot_states stopped coming after X, so CUSTOM cannot be confirmed (K1 "
+                                        "may hold the prepare pose in CUSTOM); press L2 + Back. X works again once "
+                                        "/robot_states comes")
+                else:
+                    self.logger.warning(f"K1 stayed in mode {mode} after X; press X again")
+                return None
+            self.low_cmd_publisher.publish(self.low_cmd)
+            time.sleep(0.02)
         self.logger.info("Custom mode started, initialized with prepare pose")
         return True
 
-    def start_rl_gait_conditionally(self):
-        """Start RL gait and spawn inference process and publisher thread."""
+    def start_rl_gait_conditionally(self) -> bool | None:
+        """Wait for A on the prepare pose and spawn the inference process.
+
+        True once the policy runs, False on exit, None when K1 leaves CUSTOM before A (the operator's L2 + Back): the
+        caller waits for X again.
+        """
+        # Only an A pressed from here on starts the policy: drop one pressed while waiting for X or during the move.
+        self.remoteControlService.start_rl_gait()
         print(f"{self.remoteControlService.get_rl_gait_operation_hint()}")
-        # Keep publishing the prepare pose until A: K1 drops every joint to zero torque about 1 s after the last
-        # /joint_ctrl (seen on 2026-10-17), so a robot set down on the pose would fold before the policy starts.
+        # Keep publishing the prepare pose until A, so that what K1 holds is the latest command rather than whatever
+        # it does without commands (on 2026-10-18 it held the last one for minutes; on 2026-10-17 all joints dropped
+        # 0.95 s after the last command while the right ankle shook, by a protection not yet identified).
+        stale_reported = False
         while not self.exit_event.is_set():
+            if self._left_custom():
+                self.logger.info(f"K1 left CUSTOM (mode {self.robot_mode}) before A; waiting for X again")
+                return None
             if self.remoteControlService.start_rl_gait():
-                break
+                # On the robot, a policy started without K1's mode could not be stopped by L2 + Back.
+                if self.timer.use_sim_time or self._fresh_mode() == MODE_CUSTOM:
+                    break
+                self.logger.warning("A ignored: no current /robot_states from K1, so the deploy could not notice "
+                                    "L2 + Back")
+            if self._mode_stale() and not stale_reported:
+                stale_reported = True
+                self.logger.error("/robot_states stopped coming: the deploy cannot notice L2 + Back. Press L2 + "
+                                  "Back, then stop the deploy")
             self.low_cmd_publisher.publish(self.low_cmd)
             time.sleep(0.02)
 
         if self.exit_event.is_set():
             return False
 
+        # The previous run's process has ended (a forced stop ends the deploy instead), so the flag is set again.
+        self.policy_run.value = 1
         # start inference process (separate process)
         self.inference_process = mp.Process(
             target=BoosterRobotPortal.inference_process_func,
@@ -383,6 +535,7 @@ class BoosterRobotPortal:
 
         # stop threads and processes
         self.is_running = False
+        self.policy_run.value = 0
         self.exit_event.set()
 
         # wait for inference process
@@ -437,32 +590,105 @@ class BoosterRobotPortal:
             )
 
     def run(self):
-        """Main loop: monitor inference process and diagnostics (10Hz)."""
+        """Main loop: X -> prepare pose -> A -> policy, back to X whenever K1 leaves CUSTOM. The deploy never
+        switches K1 to DAMP, also not on exit: the operator does, with L2 + Back."""
 
         print("Initialization complete.")
 
-        # start custom mode (interruptible)
-        if not self.start_custom_mode_conditionally():
-            print("Custom mode initialization cancelled.")
-        # start RL gait (interruptible)
-        elif not self.start_rl_gait_conditionally():
-            print("RL gait initialization cancelled.")
-        else:
-            # main loop: wait for exit signal
-            while self.is_running and not self.exit_event.is_set():
-                # check whether the inference process is alive
-                if self.inference_process is not None:
-                    inference_process_alive = self.inference_process.is_alive()
-                    if not inference_process_alive:
-                        self.logger.error("Inference process died unexpectedly")
-                        self.is_running = False
-                        self.exit_event.set()
-                        break
-                time.sleep(0.1)
+        # X -> prepare pose -> A -> policy, and back to X whenever K1 leaves CUSTOM (the operator's L2 + Back, or
+        # anything else that changes K1's mode), so that a run is restarted from the controller without restarting
+        # the deploy. The tilt stop of a policy still ends the deploy; on the floor it can come before K1's report
+        # of an L2 + Back (2 Hz), and then the deploy is started again.
+        try:
+            while not self.exit_event.is_set():
+                entered = self.start_custom_mode_conditionally()
+                if entered is None:
+                    continue
+                if not entered:
+                    print("Custom mode initialization cancelled.")
+                    break
+                started = self.start_rl_gait_conditionally()
+                if started is None:
+                    continue
+                if not started:
+                    print("RL gait initialization cancelled.")
+                    break
+                if not self._monitor_policy():
+                    break
+                if os.environ.get("BOOSTER_MOTION_PHASE_MANIFEST"):
+                    # The phase trace publishes from the inference process, on a writer it made in its forked copy
+                    # of the portal's DDS participant; a writer the portal makes now could get the same identity.
+                    self.logger.info("this task traces the motion phase from the inference process; the deploy "
+                                     "exits instead of waiting for X. Start it again for another run")
+                    break
+                self._renew_low_cmd_publisher()
+        finally:
+            # Exit without changing K1's mode, also when the loop raised (a fork, a writer, a publish): in CUSTOM,
+            # K1 holds the last command until the operator's L2 + Back. A DAMP from the deploy would drop the robot
+            # on the crane without the operator's say.
+            self.policy_run.value = 0
+            if (mode := self._fresh_mode()) is None or mode == MODE_CUSTOM:
+                self.logger.warning(f"Exiting controller without changing K1's mode (mode {mode}): in CUSTOM K1 "
+                                    "holds the last command. Press L2 + Back for DAMP")
+            else:
+                self.logger.info(f"Exiting controller; K1 stays in mode {mode}")
 
-        # exit and switch to walking mode
-        self.logger.info("Exiting controller, switching to damping mode...")
-        self.client.ChangeMode(RobotMode.kDamping)
+    def _monitor_policy(self) -> bool:
+        """Watch the running policy (10 Hz). True when K1 left CUSTOM and the policy stopped (wait for X again),
+        False on exit. A policy that stops stepping, and /robot_states that stops coming, are reported loudly;
+        neither changes the mode (K1 holds the last command, the operator decides)."""
+        first_steps = self.metrics["policy_step"].count()
+        steps, stepped_at, stalled, stale_reported = first_steps, time.monotonic(), False, False
+        while self.is_running and not self.exit_event.is_set():
+            if self.inference_process is not None and not self.inference_process.is_alive():
+                self.logger.error("Inference process died unexpectedly")
+                self.is_running = False
+                self.exit_event.set()
+                return False
+            if self._left_custom():
+                self.logger.info(f"K1 left CUSTOM (mode {self.robot_mode}); stopping the policy, waiting for X again")
+                return self._stop_policy()
+            if self._mode_stale() and not stale_reported:
+                stale_reported = True
+                self.logger.error("/robot_states stopped coming: the deploy cannot notice L2 + Back. Press L2 + "
+                                  "Back, then stop the deploy")
+            now_steps = self.metrics["policy_step"].count()
+            started = steps != first_steps or now_steps != first_steps
+            limit = POLICY_STALL_S if started else POLICY_START_S
+            if now_steps != steps:
+                steps, stepped_at, stalled = now_steps, time.monotonic(), False
+            elif not stalled and time.monotonic() - stepped_at > limit:
+                stalled = True
+                what = "stepped" if started else "started"
+                self.logger.error(f"the policy has not {what} for {limit:.0f} s (inference process "
+                                  f"{self.inference_process.pid}); K1 holds the last command. Press L2 + Back")
+            time.sleep(0.1)
+        return False
+
+    def _stop_policy(self) -> bool:
+        """End this policy run. True when the inference process ended by itself (wait for X again). One that has
+        to be terminated or killed may die inside a publish holding state it shares with the portal's DDS
+        participant (forked), so the deploy then exits (K1 is already out of CUSTOM) and is started again."""
+        self.policy_run.value = 0
+        process = self.inference_process
+        if process is None:
+            return True
+        process.join(timeout=POLICY_JOIN_S)
+        if not process.is_alive():
+            self.inference_process = None
+            return True
+        for stop in (process.terminate, process.kill):
+            if not process.is_alive():
+                break
+            self.logger.warning(f"Inference process did not stop, {stop.__name__}...")
+            stop()
+            process.join(timeout=1.0)
+        if process.is_alive():
+            self.logger.error(f"Inference process {process.pid} survived kill")
+        self.logger.error("the inference process had to be stopped by force; exiting. Start the deploy again")
+        self.is_running = False
+        self.exit_event.set()
+        return False
 
     def __enter__(self) -> BoosterRobotPortal:
         return self
@@ -475,6 +701,9 @@ class BoosterRobotPortal:
         cfg: ControllerCfg,
         portal: BoosterRobotPortal,
     ) -> None:
+        # rclpy.init() in the portal installed a SIGTERM handler that only shuts ROS down; the forked process
+        # inherits it. Restore the default so that terminate() ends a stuck run.
+        signal.signal(signal.SIGTERM, signal.SIG_DFL)
         BoosterRobotController(cfg, portal).run()
         portal.logger.info("Inference process stopped.")
 
@@ -548,7 +777,8 @@ class BoosterRobotController(BaseController):
                 self.update_vel_command()
             self.start()
             next_inference_time = self.portal.timer.get_time()
-            while self.is_running and not self.portal.exit_event.is_set():
+            # the portal ends a run (and, on exit, every run) through policy_run; no lock is taken here
+            while self.is_running and self.portal.policy_run.value:
                 if self.portal.timer.get_time() < next_inference_time:
                     time.sleep(0.0002)
                     continue
@@ -566,6 +796,9 @@ class BoosterRobotController(BaseController):
                 if trace:
                     trace.record(frame, state_read_ns, publish_begin_ns, time.time_ns())
         finally:
-            self.portal.exit_event.set()
+            # A run the portal ended through policy_run (K1 left CUSTOM, or the deploy exits) leaves exit_event to
+            # the portal; a run that ended by itself (an error, the tilt stop) ends the deploy as before.
+            if self.portal.policy_run.value:
+                self.portal.exit_event.set()
             if trace:
                 trace.close()

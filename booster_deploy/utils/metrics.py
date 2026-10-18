@@ -45,6 +45,10 @@ class SyncedMetrics:
 
         self._arr.modify_in_place(_updater)
 
+    def count(self) -> int:
+        """How many marks were recorded so far (all processes)."""
+        return int(self._arr.read()[1])
+
     def compute(self):
         """Read the shared buffer and return statistics:
         count, freq_hz, mean_period_s, min_period_s, max_period_s."""

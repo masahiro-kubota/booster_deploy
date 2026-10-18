@@ -36,7 +36,7 @@ PATH_SLACK_YAW = 0.3   # the reference heading is pulled to within this of the t
 RAMP_S = 1.0           # "ramp": minimum-jerk ramp per command change, as the training's command
 FILTER_OMEGA = 5.0     # "second_order" (rad/s): the 1 s ramp's largest rate of change, 95 % of a step in 0.93 s
 FILTER_SNAP = 0.03     # "second_order": a zero command is reached once each axis is within this share of its range
-TILT_STOP_RAD = 0.7    # stop the policy beyond this torso tilt (the robot controller then exits to DAMP)
+TILT_STOP_RAD = 0.7    # stop the policy beyond this torso tilt (the deploy then exits; K1 holds the last command)
 ARMS = ["ALeft_Shoulder_Pitch", "Left_Shoulder_Roll", "Left_Elbow_Pitch", "Left_Elbow_Yaw",
         "ARight_Shoulder_Pitch", "Right_Shoulder_Roll", "Right_Elbow_Pitch", "Right_Elbow_Yaw"]
 ARM_MARGIN = math.radians(3.0)

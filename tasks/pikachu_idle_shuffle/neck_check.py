@@ -80,7 +80,7 @@ class NeckCheckPolicy(Policy):
             self.seg_t = 0.0
             if self.k == len(self.seq):
                 self.done, self.k = True, len(self.seq) - 1
-                print("[neck] done; the neck holds the Idle pose. Stop the deploy with Ctrl+C.")
+                print("[neck] done; the neck holds the Idle pose. Press L2 + Back: the deploy waits for X again")
             elif self.seq[self.k][0] != "hold":
                 print(f"[neck] {self.seq[self.k][0]}")
         yaw, pitch = self.seq[-1][2:] if self.done else self._neck()
