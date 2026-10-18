@@ -49,6 +49,15 @@ ARM_MARGIN = math.radians(3.0)
 PREPARE_ANKLE_KP, PREPARE_ANKLE_KD = 150.0, 5.0
 PREPARE_ANKLES = ["Left_Ankle_Pitch", "Left_Ankle_Roll", "Right_Ankle_Pitch", "Right_Ankle_Roll"]
 PREPARE_RIGHT_ANKLE_ROLL = 0.28
+# The Idle frame 0 pose bends both elbow pitches to -2.2176, outside the firmware's range (+-1.9024, robot_config.yaml),
+# and CUSTOM does not clip the arms. On 2026-10-18 the prepare pose (elbow kp 20) pressed both elbows against their
+# stops: the left at -2.010 with -4.1 N·m went from 32 to 75 °C in 2 min 15 s; the right stopped at -1.859 with
+# -7.2 N·m, went from 32 to 58 °C in 20 s and then its state read all zeros. The prepare pose holds them 0.1 rad inside
+# the firmware's range. The policy's own elbow targets (the motion's -2.2176 plus its actions) are not changed: they
+# still lie past the stops, but on the policy's kp 3.95 they press with about 1 N·m (after A on 2026-10-18 the left
+# elbow cooled, 69 to 53 °C in 30 s).
+PREPARE_ELBOW_PITCH = -1.80
+PREPARE_ELBOWS = ["Left_Elbow_Pitch", "Right_Elbow_Pitch"]
 # K1_22dof.urdf of booster_assets (sha256 9312ecc9dbd24242...)
 ARM_LIMITS = {
     "ALeft_Shoulder_Pitch": (-3.316, 1.22), "Left_Shoulder_Roll": (-1.74, 1.57),
@@ -234,8 +243,9 @@ class K1PikachuIdleShuffleControllerCfg(ControllerCfg):
     held (as a figure is stood up), and A starts the policy (scripts/check_idle_shuffle_mujoco.py --start crane).
     Moving to the pose on the floor tips the robot over, because the feet would have to spread on the ground
     (--start prepare); starting the policy from K1's generic prepare pose fell after a 2 s wait (--start prepare
-    --prepare-pose generic). The prepare pose holds Right_Ankle_Roll at PREPARE_RIGHT_ANKLE_ROLL, inside its limit, and
-    the ankles on PREPARE_ANKLE_KP and PREPARE_ANKLE_KD instead of K1's prepare gains."""
+    --prepare-pose generic). The prepare pose holds Right_Ankle_Roll at PREPARE_RIGHT_ANKLE_ROLL, inside its limit, the
+    elbow pitches at PREPARE_ELBOW_PITCH, inside the firmware's range, and the ankles on PREPARE_ANKLE_KP and
+    PREPARE_ANKLE_KD instead of K1's prepare gains."""
     vel_command: VelocityCommandCfg = VelocityCommandCfg(vx_max=0.06, vy_max=0.04, vyaw_max=0.2)
     policy: IdleShufflePolicyCfg = IdleShufflePolicyCfg()
     mujoco: MujocoControllerCfg = MujocoControllerCfg(
@@ -249,6 +259,8 @@ class K1PikachuIdleShuffleControllerCfg(ControllerCfg):
             stiffness[i], damping[i] = NECK_KP, NECK_KD
         prepare_pos = list(IDLE_JOINT_POS)
         prepare_pos[base.joint_names.index("Right_Ankle_Roll")] = PREPARE_RIGHT_ANKLE_ROLL
+        for joint in PREPARE_ELBOWS:
+            prepare_pos[base.joint_names.index(joint)] = PREPARE_ELBOW_PITCH
         prepare_kp, prepare_kd = list(base.prepare_state.stiffness), list(base.prepare_state.damping)
         for joint in PREPARE_ANKLES:
             i = base.joint_names.index(joint)
