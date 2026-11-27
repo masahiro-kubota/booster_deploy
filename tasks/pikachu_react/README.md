@@ -28,8 +28,8 @@ cd booster_deploy
 # 手本の最初のコマから（T215 の sim2sim と同じ始め方）。--compare で T215 の結果と 1 歩ずつ比べる
 CUDA_VISIBLE_DEVICES= python scripts/check_react_mujoco.py --start ref --ref-csv <k1_pikachu_react_k10_50fps.csv> \
     --compare <T215 runs/run_nodelay.csv> --output-dir <出力先>
-# K1 の手順のとおり：吊って X、下ろして立たせ、A。動きのあと 10 秒、最後のコマを保つ
-CUDA_VISIBLE_DEVICES= python scripts/check_react_mujoco.py --start crane --hold 2 --extra-s 10 --output-dir <出力先>
+# K1 の手順：DAMP で吊る（関節のトルク 0）→ X → 空中で 10 秒 → 下ろして立たせ、2 秒 → A。動きのあと 10 秒
+CUDA_VISIBLE_DEVICES= python scripts/check_react_mujoco.py --start damp --hold 2 --extra-s 10 --output-dir <出力先>
 # 画面で見る
 python scripts/deploy.py --task k1_pikachu_react --mujoco
 ```
@@ -49,12 +49,14 @@ python scripts/deploy.py --task k1_pikachu_react --mujoco
 
 顔を `pikachu_pi_k1.sh face-start hardware:=dynamixel` と `pika-cmd face engage` で ENGAGED にしておく（pikachu-pi の README「react の顔を K1 で流す」）。確認の端末で watcher を先に起動し、deploy の端末では `PIKA_START_SIGNAL` を付けて起動する。
 
+watcher はログの試行フォルダーを自分で作る（launch より先に起動するため）。
+
 ```bash
 python3 $T/react_face_on_start.py --clip react --count 1 --log "$RUN_DIR/trials/react-face-0/face-start.jsonl"  # 確認の端末
 PIKA_START_SIGNAL=udp://127.0.0.1:47615 bash $T/launch_deploy.sh launch react "$RUN_DIR/trials/react-face-0"     # deploy の端末
 ```
 
-A を押すと、方策の最初の 1 歩で deploy が UDP を 1 つ送り、watcher が `pika-cmd play react --in 1 --end` を打つ。**顔は体より遅れて始まる**（pika_cmd の起動と `--in` の分。見積もりで 3.5〜5.5 秒、K1 で未測定）。遅れは watcher のログの `face_lag_ms` に毎回残る。体と顔を同じ時刻に始める形は、/home/masa/work-react-real/K-start-signal.md の「同期の形」に案を書いた（未実装）。
+A を押すと、方策の最初の 1 歩で deploy が UDP を 1 つ送り、watcher が `pika-cmd play react --in 1 --end` を打つ。**顔は体より遅れて始まる**（pika_cmd の起動と `--in` の分。見積もりで 3.5〜5.5 秒、K1 で未測定）。遅れは watcher のログの `face_lag_ms` に毎回残る。これは、pika_cmd が自分の送った指令を書く記録（`~/.cache/pika_cmd/last_command.yaml` の `start_ns`、その回の pika_cmd が書いたときだけ）から読んだ顔の開始時刻と、体のコマ 0 との差である。体と顔を同じ時刻に始める形は、/home/masa/work-react-real/K-start-signal.md の「同期の形」に案を書いた（未実装）。
 
 ## 決めた値と根拠
 
@@ -62,7 +64,7 @@ A を押すと、方策の最初の 1 歩で deploy が UDP を 1 つ送り、wa
 
 | 項目 | 値 | 根拠 | idle（`k1_pikachu_idle_shuffle`・`k1_idle_real_kd100`）との違いと理由 |
 | --- | --- | --- | --- |
-| 脚・腕の kp・kd | 股ピッチ 30.20 / 3.605、股ロール 21.45 / 2.560、股ヨー 17.85 / 2.130、膝 60.40 / 4.807、足首 35.69 / 4.260、腕 3.948 / 0.2513 | 学習の env.yaml `scene.robot.actuators`（固有振動数 4 Hz、減衰比 1.5 などから出した値） | idle_shuffle と同じ。`k1_idle_real_kd100` は足首の kd だけを 2.130 にしている（2026-09-25 の自作 idle の実験値。Booster の README の式でモーター側の kd を出したもの。project-memos `k1-ankle-closed-link-kd.md`）。react は、より新しく K1 で方策を動かした idle_shuffle（2026-10-18 shuffle-0、約 68 秒）に合わせ、学習の 4.260 のままにした。どちらが K1 の足首に合うかは分かっていない（**未確認**） |
+| 脚・腕の kp・kd | 股ピッチ 30.20 / 3.605、股ロール 21.45 / 2.560、股ヨー 17.85 / 2.130、膝 60.40 / 4.807、足首 35.69 / 4.260、腕 3.948 / 0.2513 | 学習の env.yaml `scene.robot.actuators`（固有振動数 4 Hz、減衰比 1.5 などから出した値） | idle_shuffle と同じ。`k1_idle_real_kd100` は足首 4 つの kd だけを 2.130 にしている（`tasks/k1_idle_kd_experiment/__init__.py` の `K0_IDLE`。2026-09-25 の自作 idle の実験値で、Booster の README の式 2ζ·armature·2πf に E4310 のモーター側の armature 0.0282528、4 Hz、1.5 を入れたもの。project-memos `k1-ankle-closed-link-kd.md`、`k1-kd-experiment-procedure.md`。名前の「kd100」はこの値の 100 %（kd090・kd110 は 90 %・110 %）。股ヨーの学習の kd と同じ数になるのは、股ヨーも E4310 で同じ 4 Hz・1.5 から出しているため）。react は、より新しく K1 で方策を動かした idle_shuffle（2026-10-18 shuffle-0、約 68 秒）に合わせ、学習の 4.260 のままにした。どちらが K1 の足首に合うかは分かっていない（**未確認**） |
 | 首の kp・kd | 30 / 3 | env.yaml の head（HeadV1Sim） | idle_shuffle と同じ（頭 v1 の首）。`k1_idle_real_kd100` は 3.948 / 0.2513（別の学習の首） |
 | トルク上限 | 首 6、腕 14、股 68 / 76 / 38.3、膝 112、足首 38.3 N·m | env.yaml `effort_limit_sim` | idle_shuffle と同じ。K1 には送らない（deploy が送るのは目標角・kp・kd だけ）。行動の倍率 0.25 × 上限 ÷ kp と、MuJoCo のトルクの切り詰めにだけ使う |
 | 行動の基準（default_joint_pos） | 肩ロール左 −1.3・右 1.3、ほかは 0 | env.yaml `init_state.joint_pos`（`use_default_offset: true`） | `k1_idle_real_kd100` と同じ。idle_shuffle は Idle の最初のコマ（その学習の基準） |
@@ -93,16 +95,22 @@ A を押すと、方策の最初の 1 歩で deploy が UDP を 1 つ送り、wa
 | T215 `runs/run_nodelay.csv`（遅れなし、頭 4.62 kg） | 2.983° | 11.62° | 1.26 / 1.83 / 3.71° | 2.38 / 3.41 cm | 立って最後まで |
 | この task、手本の最初のコマから | 2.983° | 11.62° | 1.26 / 1.83 / 3.71° | 2.38 / 3.41 cm | 立って最後まで。T215 との差は 1 歩ずつで RMS 2.4×10⁻⁶°（最大 4.8×10⁻⁵°） |
 | 同じ、動きのあと 10 秒 | 2.983° | 11.62° | 同じ | 同じ | 動きのあとも立つ（胴体の傾き 3.4° まで） |
-| K1 の手順（吊って X、下ろして 2 秒、A、あと 10 秒） | 2.937° | 10.90° | 1.28 / 1.85 / 3.64° | 6.05 / 7.38 cm | 固定姿勢で立ち（高さ 0.437 m、傾き 5.0°）、最後まで立つ |
-| 同じで、A まで 30 秒待つ | 2.976° | — | — | — | 同じ |
+| K1 の手順（`--start damp`）：DAMP で吊る 3 秒（関節のトルク 0、足は床から 10 cm）→ X → 空中で 10 秒 → 下ろす → 2 秒 → A、あと 10 秒 | 2.947° | — | — | — | 下ろすまで足は床に触れない。固定姿勢で立ち（高さ 0.437 m、傾き 5.1°）、最後まで立つ |
+| 同じで、A まで 30 秒 | 2.981° | — | — | — | 同じ（傾き 5.3°） |
+| 同じで、DAMP の関節に減衰 1 N·m·s/rad（感度を見るための仮の値） | 2.918° | — | — | — | 同じ |
+| 同じで、吊った足と床の間を 5 cm | 2.924° | — | — | — | DAMP で垂れた足が 0.67 秒で床に触れる。そのあとは同じ |
+| `--start crane`（純正の prepare 姿勢を PD で保って吊る 2 秒 → X → すぐ下ろす → 2 秒 → A、あと 10 秒） | 2.937° | 10.90° | 1.28 / 1.85 / 3.64° | 6.05 / 7.38 cm | 立つ（高さ 0.437 m、傾き 5.0°） |
+| 同じで、A まで 30 秒 | 2.976° | — | — | — | 同じ |
 
-T215 と同じ結果になる理由：方策（重みが同じ）、動き、頭の質量・慣性、armature、トルク上限、首の切り詰め、物理の刻み 2 ms・方策 50 Hz が同じ。T215 が実行時に足していて、この task に無いものは、トルクと速さの曲線と、float64 の PD の計算だけ。遅れなしの条件ではトルクが曲線に当たらない（T215 の `sat_frac` がすべて 0）ので、曲線は結果を変えない。PD の計算の桁の差が、上の 10⁻⁶° の差になっている。胴体の位置のずれが K1 の手順で大きいのは、下ろした位置が手本の位置からずれるため（方策の入力に胴体の位置は無い）。
+`--start damp` の DAMP は MuJoCo の仮のもの（関節のトルク 0。上の 1 行は減衰 1）。K1 の DAMP が関節にどれだけの減衰をかけるかは調べていない（**未確認**）。トルク 0 では X の時点でも脚が揺れていて（関節の速さ最大 3.1 rad/s）、X の移動で関節のトルクは最大 7.9 N·m。空中で 10 秒保った終わりに、いちばん動いていたのは首ピッチ（0.23 rad/s）で、胴体はロープで揺れていた（0.27 rad/s）。
 
-MuJoCo での関節トルクの最大（方策の 1 歩ごとの最後の刻み）：首ピッチ 3.4 N·m（K1 の手順では 3.9 N·m）、膝 19 N·m（同 31 N·m、A の直後）。
+T215 と同じ結果になる理由：方策（重みが同じ）、動き、頭の質量・慣性、armature、トルク上限、首の切り詰め、物理の刻み 2 ms・方策 50 Hz が同じ。T215 が実行時に足していて、この task に無いものは、トルクと速さの曲線と、float64 の PD の計算だけ。遅れなしの条件ではトルクが曲線に当たらない（T215 の `sat_frac` がすべて 0）ので、曲線は結果を変えない。PD の計算の桁の差が、上の 10⁻⁶° の差になっている。胴体の位置のずれが吊って下ろす始め方で大きいのは、下ろした位置が手本の位置からずれるため（方策の入力に胴体の位置は無い）。
 
-結果は `tests/fixtures/pikachu_react/mujoco_ref.json` に残した。`tests/test_pikachu_react.py` が、MuJoCo と booster_assets がある所（masa-ubuntu）でこれを流し直して比べる。無い所では飛ばす。
+MuJoCo での関節トルクの最大（方策の 1 歩ごとの最後の刻み）：首ピッチ 3.4 N·m（`--start crane` では 3.9 N·m）、膝 19 N·m（同 31 N·m、A の直後）。
 
-試験：`uv run tests/test_pikachu_react.py`（このPC：5 通り、MuJoCo の比較は skip）、masa-ubuntu の `env_isaaclab` の python で 6 通りすべて通る。
+結果は `tests/fixtures/pikachu_react/mujoco_ref.json` に残した。`tests/test_pikachu_react.py` が、MuJoCo と booster_assets がある所（masa-ubuntu）で、手本の最初のコマからの実行を流し直して T215 と比べ、`--start damp` を流して立つことを確かめる。無い所では飛ばす。
+
+試験：`uv run tests/test_pikachu_react.py`（このPC：5 通り、MuJoCo の 2 つは skip）、masa-ubuntu の `env_isaaclab` の python で 7 通りすべて通る。
 
 ## ほかの task を壊さない作り
 
@@ -117,10 +125,11 @@ MuJoCo での関節トルクの最大（方策の 1 歩ごとの最後の刻み�
 吊って DAMP から X → A の手順は idle と同じ（PREP は使わない）。次はどれも **未確認**。
 
 1. `check-runtime` で react の行が出ること（K1 の torch で、この TorchScript と npz が読めるか）。
-2. X のあと、吊ったまま 10 秒：右足首ロール（0.28 で保つ）が振動しないか、首（kp 40・kd 1.5、頭 4.62 kg）が垂れないか、トルクが抜けないか（2026-10-18 は PREP と DAMP からの X のあとで首のトルクが抜けた。原因は不明）。
-3. 下ろして、固定姿勢のまま立つか（MuJoCo では立つ。脚の姿勢は idle_shuffle の固定姿勢と同じ）。
-4. A のあと：方策が 50 Hz で進むか（`has not started` / `has not stepped` が出ないか）、倒れないか、足首の振動。首ピッチは MuJoCo で最大 3.4〜3.9 N·m（上限 6）。
-5. 右肘ピッチが止まり（−1.86）に押し付けられて熱くならないか（方策の目標は MuJoCo で −1.849 まで）。`k1_motor_diag` の温度を見る。
-6. 動きのあと、最後のコマを保って立っていられるか（学習では見ていない状態）。L2 + Back の前にクレーンでたるみを詰める。
-7. 足首の kd を学習の 4.26 のままでよいか（`k1_idle_real_kd100` は 2.13）。
-8. ⑨：watcher の `face_lag_ms`（顔の遅れ）と、顔の制御と方策を同時に動かしたときの K1 の CPU（`summarize_k1_load.py`）。
+2. DAMP で吊った脚から X で固定姿勢へ移るとき、足が床に触れない高さか（MuJoCo では、足と床の間 5 cm では DAMP で垂れた足が床に触れた）。K1 の DAMP の減衰（MuJoCo ではトルク 0 と仮定）。
+3. X のあと、吊ったまま 10 秒：右足首ロール（0.28 で保つ）が振動しないか、首（kp 40・kd 1.5、頭 4.62 kg）が垂れないか、トルクが抜けないか（2026-10-18 は PREP と DAMP からの X のあとで首のトルクが抜けた。原因は不明）。
+4. 下ろして、固定姿勢のまま立つか（MuJoCo では立つ。脚の姿勢は idle_shuffle の固定姿勢と同じ）。
+5. A のあと：方策が 50 Hz で進むか（`has not started` / `has not stepped` が出ないか）、倒れないか、足首の振動。首ピッチは MuJoCo で最大 3.4〜3.9 N·m（上限 6）。
+6. 右肘ピッチが止まり（−1.86）に押し付けられて熱くならないか（方策の目標は MuJoCo で −1.849 まで）。`k1_motor_diag` の温度を見る。
+7. 動きのあと、最後のコマを保って立っていられるか（学習では見ていない状態）。L2 + Back の前にクレーンでたるみを詰める。
+8. 足首の kd を学習の 4.26 のままでよいか（`k1_idle_real_kd100` は 2.13）。
+9. ⑨：watcher の `face_lag_ms`（顔の遅れ）と、顔の制御と方策を同時に動かしたときの K1 の CPU（`summarize_k1_load.py`）。
