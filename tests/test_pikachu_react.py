@@ -5,8 +5,8 @@
 """Offline checks of the k1_pikachu_react task: it registers beside the other tasks (and a failure of its own leaves
 them registered), its values are the training's (fixtures/pikachu_react/env_actuators.json, from params/env.yaml), the
 policy loads and steps, and the start signal goes out once per run. With MuJoCo and booster_assets (masa-ubuntu), it
-also runs the task in MuJoCo and compares the result with fixtures/pikachu_react/mujoco_ref.json (T215's sim2sim
-result); elsewhere that check is skipped. Run from booster_deploy:
+also runs the task in MuJoCo, compares the result with fixtures/pikachu_react/mujoco_ref.json (T215's sim2sim
+result) and runs K1's procedure from DAMP on the crane; elsewhere those checks are skipped. Run from booster_deploy:
 
     uv run tests/test_pikachu_react.py                                   # without MuJoCo
     CUDA_VISIBLE_DEVICES= python tests/test_pikachu_react.py             # with the robot's or masa-ubuntu's python
@@ -298,6 +298,24 @@ def test_mujoco_matches_t215():
     traj = np.array(fixture["trajectory"]["joint_pos"])
     diff = np.degrees(run[fixture["trajectory"]["rows"], 7:] - traj)
     assert np.sqrt((diff ** 2).mean()) < (1e-3 if same_versions else 1.0), np.abs(diff).max()
+
+
+def test_mujoco_from_damp_on_the_crane():
+    """The procedure on K1 in MuJoCo: hanging in DAMP (no joint torque), X, 10 s in the air, lowered, 2 s, A, the clip
+    and 10 s more. It stands throughout, and the hanging feet do not touch the floor before the crane lowers it."""
+    booster_assets_dir()
+    fixture = json.loads((FIXTURES / "mujoco_ref.json").read_text())["other_runs"]["damp_hold2"]
+    with tempfile.TemporaryDirectory() as tmp:
+        r = subprocess.run([sys.executable, "scripts/check_react_mujoco.py", "--start", "damp", "--hold", "2",
+                            "--extra-s", "10", "--output-dir", tmp], cwd=ROOT, capture_output=True, text=True,
+                           timeout=600, env=dict(os.environ, CUDA_VISIBLE_DEVICES=""))
+        assert r.returncode == 0, r.stdout + r.stderr[-3000:]
+        summary = json.loads(Path(tmp, "summary.json").read_text())
+    prep = summary["prepare"]
+    assert summary["steps"] == fixture["steps"] and summary["stopped_by_policy_at"] is None
+    assert prep["foot_contact_before_lowering_s"] is None and prep["x_s"] == 3.0 and prep["lower_s"] == 14.0
+    assert summary["root_z_min"] > 0.4 and summary["tilt_max_deg"] < 10.0
+    assert abs(prep["root_z_before_a"] - fixture["prepare"]["root_z_before_a"]) < 0.01
 
 
 if __name__ == "__main__":

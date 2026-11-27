@@ -7,10 +7,15 @@
 --start ref     the robot starts on the reference's first frame (root and joints), as T215's sim2sim did
                 (agent-system docs/inbox/T215/k10/sim2sim/sim2sim_k10.py); --compare names a CSV of such a run (T215
                 runs/run_nodelay.csv) to compare with, step by step;
---start crane   the procedure on K1 (scripts/check_idle_shuffle_mujoco.py --start crane, the same rope and crane): K1
-                hangs 5 cm above the floor on K1's generic prepare pose (2 s), X moves it to the task's prepare pose
-                over 1 s on the prepare gains, the crane lowers it until it stands on the held joints, it holds for
-                --hold s, then A starts the policy.
+--start damp    the procedure of booster_experiments' README on K1, with the same rope and crane as
+                scripts/check_idle_shuffle_mujoco.py: K1 hangs in DAMP (joints at 0, no joint torque, or
+                --damp-kd x velocity) for --damp-s s, the feet of its straight legs --damp-gap above the floor; X moves
+                the joints from where they hang to the task's prepare pose over 1 s on the prepare gains, it holds the
+                pose in the air for --air-s s (10, the README's look), the crane lowers it until it stands on the held
+                joints, it holds for --hold s, then A starts the policy;
+--start crane   as check_idle_shuffle_mujoco.py --start crane: K1 hangs 5 cm above the floor held on K1's generic
+                prepare pose by PD on the prepare gains (2 s, not DAMP), X, and the crane lowers it right after the
+                move (no hold in the air), --hold s, A.
 
 It runs the clip (715 frames) and --extra-s more (the policy then tracks the last frame). The PD is the controller's own
 (kp, kd, clipped to the torque limits; the task's MJCF has the training's armature, torque limits and head), so a run
@@ -63,30 +68,69 @@ def errors(a, b, names):
                 per_joint_max_deg=dict(zip(names, [round(float(v), 4) for v in np.abs(d).max(axis=0)])))
 
 
-def prepare_on_crane(cfg, controller, hold_s):
-    """K1's X on the crane, as check_idle_shuffle_mujoco.py --start crane does it; returns the events (s)."""
+def foot_lowest_z(m, qpos):
+    """The lower of the two foot links' heights for this qpos (forward kinematics on a fresh MjData)."""
+    d = mujoco.MjData(m)
+    d.qpos[:] = qpos
+    mujoco.mj_kinematics(m, d)
+    return min(d.xpos[mujoco.mj_name2id(m, mujoco.mjtObj.mjOBJ_BODY, n)][2]
+               for n in ("left_foot_link", "right_foot_link"))
+
+
+def prepare_on_crane(cfg, controller, hold_s, damp_s=None, air_s=0.0, damp_kd=0.0, damp_gap=0.10):
+    """K1's X on the crane and what follows until A; returns the events (s, m, rad/s) and the rope.
+
+    damp_s None (--start crane, as check_idle_shuffle_mujoco.py --start crane): K1 hangs on K1's generic prepare pose,
+    held there by PD on the prepare gains for 2 s, X, and the crane lowers it right after the move.
+    damp_s (--start damp, the procedure of booster_experiments' README): K1 hangs in DAMP with its joints at 0 for
+    damp_s s with no joint torque (or only -damp_kd * velocity), its straight legs' feet damp_gap above the floor;
+    X moves the joints from where they hang to the prepare pose over 1 s on the prepare gains, as BoosterRobotPortal
+    does; it holds the pose in the air for air_s s; the crane lowers it until it stands, it holds for hold_s s, A."""
     from check_idle_shuffle_mujoco import Rope, rope_point
     from booster_deploy.robots.booster import K1_CFG
     from tasks.pikachu_react.lib.react import REACT_JOINT_POS, REACT_ROOT_POS, REACT_ROOT_QUAT
-    # the rope above the centre of mass of the react frame 0 stance (its legs are the Idle stance's)
 
     m, d = controller.mj_model, controller.mj_data
+    # the rope above the centre of mass of the react frame 0 stance (its legs are the Idle stance's)
     point = rope_point(m, np.concatenate([REACT_ROOT_POS, REACT_ROOT_QUAT, REACT_JOINT_POS]))
-    d.qpos[2] += 0.549 + CRANE_GAP_M - 0.6
+    generic = np.array(K1_CFG.prepare_state.joint_pos, float)
+    if damp_s is None:
+        d.qpos[2] += 0.549 + CRANE_GAP_M - 0.6   # 0.549 m: the root's height standing on the generic prepare pose
+    else:
+        # the feet's height standing on the generic pose, plus the gap, with the joints at 0
+        upright = np.r_[0.0, 0.0, 0.6, 1.0, 0.0, 0.0, 0.0]
+        standing_foot = foot_lowest_z(m, np.r_[upright, generic]) - 0.6 + 0.549
+        d.qpos[:] = np.r_[upright, np.zeros(22)]
+        d.qvel[:] = 0.0
+        d.qpos[2] = 0.6 + standing_foot + damp_gap - foot_lowest_z(m, d.qpos)
+        mujoco.mj_forward(m, d)
     rope = Rope(m, d, mujoco.mj_name2id(m, mujoco.mjtObj.mjOBJ_BODY, "Trunk"), point)
     ps = cfg.robot.prepare_state
     kp, kd = np.array(ps.stiffness, float), np.array(ps.damping, float)
     effort = controller.robot.effort_limit.numpy()
-    generic = np.array(K1_CFG.prepare_state.joint_pos, float)
     dt = cfg.mujoco.physics_dt
-    n_settle, n_move, n_hold = (int(round(s / dt)) for s in (PREP_SETTLE_S, PREP_MOVE_S, hold_s))
-    k, stage, slack_since, lowered, extra, events = 0, "settle", None, 0.0, None, {}
-    while stage != "done":
+    n_settle = int(round((PREP_SETTLE_S if damp_s is None else damp_s) / dt))
+    n_move, n_air, n_hold = (int(round(s / dt)) for s in (PREP_MOVE_S, air_s, hold_s))
+    feet = {mujoco.mj_name2id(m, mujoco.mjtObj.mjOBJ_BODY, n) for n in ("left_foot_link", "right_foot_link")}
+    k, stage, slack_since, lowered, extra, hold_from, air_from = 0, "settle", None, 0.0, None, 0, None
+    events = {"start": "generic prepare pose, PD" if damp_s is None else f"DAMP, joints at 0, kd {damp_kd}"}
+    foot_contact_s, move_torque, air_speed = None, 0.0, 0.0
+    while True:
         if stage == "settle" and k == n_settle:
+            events["x_s"] = k * dt
+            events["joint_speed_max_at_x"] = float(np.abs(d.qvel[6:]).max())
+            events["foot_z_at_x"] = float(foot_lowest_z(m, d.qpos))
             trans = np.linspace(d.qpos[7:].copy(), np.array(ps.joint_pos, float), num=n_move)
-            stage, events["move_s"] = "move", k * dt
-        elif stage == "move" and k == n_settle + n_move:
-            stage, events["lower_s"] = "lower", k * dt
+            stage = "move"
+        elif (stage == "move" and k == n_settle + n_move) or (stage == "air" and k == air_from + n_air):
+            # the crane starts lowering on the next step (as check_idle_shuffle_mujoco.py)
+            stage, air_from = ("air", k) if stage == "move" and n_air else ("lower", None)
+            if stage == "lower":
+                events["lower_s"] = k * dt
+                events["foot_z_before_lowering"] = float(foot_lowest_z(m, d.qpos))
+                events["joint_speed_max_end_of_air"] = float(np.abs(d.qvel[6:]).max())
+                events["joint_fastest_end_of_air"] = cfg.robot.joint_names[int(np.abs(d.qvel[6:]).argmax())]
+                events["trunk_ang_speed_end_of_air"] = float(np.linalg.norm(d.qvel[3:6]))
         elif stage == "lower":
             rope.anchor[2] -= CRANE_SPEED * dt
             lowered += CRANE_SPEED * dt
@@ -101,11 +145,28 @@ def prepare_on_crane(cfg, controller, hold_s):
         elif stage == "hold" and k == hold_from + n_hold:
             events["policy_s"] = k * dt
             break
-        target = generic if stage == "settle" else trans[min(k - n_settle, n_move - 1)]
-        d.ctrl[:] = np.clip(kp * (target - d.qpos[7:]) - kd * d.qvel[6:], -effort, effort)
+        if stage == "settle":
+            torque = (-damp_kd * d.qvel[6:] if damp_s is not None
+                      else kp * (generic - d.qpos[7:]) - kd * d.qvel[6:])
+        else:
+            target = trans[min(k - n_settle, n_move - 1)]
+            torque = kp * (target - d.qpos[7:]) - kd * d.qvel[6:]
+        d.ctrl[:] = np.clip(torque, -effort, effort)
+        if stage == "move":
+            move_torque = max(move_torque, float(np.abs(d.ctrl).max()))
         rope.apply()
         mujoco.mj_step(m, d)
+        if stage == "air":
+            air_speed = max(air_speed, float(np.abs(d.qvel[6:]).max()))
+        if foot_contact_s is None and stage in ("settle", "move", "air"):
+            for c in d.contact[:d.ncon]:
+                if m.geom_bodyid[c.geom1] in feet or m.geom_bodyid[c.geom2] in feet:
+                    foot_contact_s = k * dt
+                    break
         k += 1
+    events["foot_contact_before_lowering_s"] = foot_contact_s
+    events["move_torque_max"] = move_torque
+    events["air_joint_speed_max"] = air_speed
     events["root_z_before_a"] = float(d.qpos[2])
     events["tilt_deg_before_a"] = float(tilt_deg(csv_rows(d.qpos[None]))[0])
     return events, rope
@@ -113,8 +174,14 @@ def prepare_on_crane(cfg, controller, hold_s):
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
-    ap.add_argument("--start", default="ref", choices=("ref", "crane"))
-    ap.add_argument("--hold", type=float, default=2.0, help="--start crane: seconds on the prepare pose before A")
+    ap.add_argument("--start", default="ref", choices=("ref", "damp", "crane"))
+    ap.add_argument("--hold", type=float, default=2.0,
+                    help="damp, crane: seconds standing on the prepare pose before A")
+    ap.add_argument("--damp-s", type=float, default=3.0, help="damp: seconds hanging in DAMP before X")
+    ap.add_argument("--damp-kd", type=float, default=0.0, help="damp: joint damping in DAMP (N m s/rad; 0 = no torque)")
+    ap.add_argument("--air-s", type=float, default=10.0, help="damp: seconds holding the prepare pose in the air")
+    ap.add_argument("--damp-gap", type=float, default=0.10,
+                    help="damp: height (m) of the hanging feet above the floor at the start, joints at 0")
     ap.add_argument("--extra-s", type=float, default=0.0,
                     help="seconds after the clip (the policy tracks its last frame)")
     ap.add_argument("--steps", type=int, default=0,
@@ -148,9 +215,11 @@ def main():
     controller = MujocoController(cfg)
     d = controller.mj_data
     events, rope = ({}, None)
-    if args.start == "crane":
-        events, rope = prepare_on_crane(cfg, controller, args.hold)
-        print("[check] prepare: " + ", ".join(f"{k} {v:.3f}" for k, v in events.items()), flush=True)
+    if args.start in ("crane", "damp"):
+        events, rope = (prepare_on_crane(cfg, controller, args.hold) if args.start == "crane" else
+                        prepare_on_crane(cfg, controller, args.hold, args.damp_s, args.air_s, args.damp_kd,
+                                         args.damp_gap))
+        print("[check] prepare: " + json.dumps(events), flush=True)
     frames = controller.policy.motion.time_step_total
     ref = np.genfromtxt(args.ref_csv, delimiter=",") if args.ref_csv else None
     n_clip = len(ref) if ref is not None else frames + 1   # T215 ran one step per reference row (716)
