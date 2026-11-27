@@ -1,0 +1,63 @@
+{
+ "source": "booster_train logs/rsl_rl/k1_pikachu_react_k10_head_v1sim_headori/2026-11-26_15-54-23_t215_k10_6000/params/env.yaml (sha256 5f279bc3b77e8aded6dbff0cfa5ff3b237cad0588b99f103d94c99095deddc61): scene.robot.actuators (stiffness, damping, effort_limit_sim, armature) and init_state.joint_pos",
+ "legs": {
+  "stiffness": {
+   ".*_Hip_Pitch": 30.200989465607023,
+   ".*_Hip_Roll": 21.447961045805584,
+   ".*_Hip_Yaw": 17.846013389258083,
+   ".*_Knee_Pitch": 60.401978931214046
+  },
+  "damping": {
+   ".*_Hip_Pitch": 3.60497756989125,
+   ".*_Hip_Roll": 2.560161764834957,
+   ".*_Hip_Yaw": 2.1302109340993156,
+   ".*_Knee_Pitch": 4.806636759855
+  },
+  "effort_limit_sim": {
+   ".*_Hip_Pitch": 68.0,
+   ".*_Hip_Roll": 76.0,
+   ".*_Hip_Yaw": 38.3,
+   ".*_Knee_Pitch": 112.0
+  },
+  "armature": {
+   ".*_Hip_Pitch": 0.0478125,
+   ".*_Hip_Roll": 0.0339552,
+   ".*_Hip_Yaw": 0.0282528,
+   ".*_Knee_Pitch": 0.095625
+  }
+ },
+ "feet": {
+  "stiffness": {
+   ".*_Ankle_Pitch": 35.692026778516166,
+   ".*_Ankle_Roll": 35.692026778516166
+  },
+  "damping": {
+   ".*_Ankle_Pitch": 4.260421868198631,
+   ".*_Ankle_Roll": 4.260421868198631
+  },
+  "effort_limit_sim": {
+   ".*_Ankle_Pitch": 38.3,
+   ".*_Ankle_Roll": 38.3
+  },
+  "armature": {
+   ".*_Ankle_Pitch": 0.0565056,
+   ".*_Ankle_Roll": 0.0565056
+  }
+ },
+ "arms": {
+  "stiffness": 3.9478417602100686,
+  "damping": 0.25132741228,
+  "effort_limit_sim": 14,
+  "armature": 0.001
+ },
+ "head": {
+  "stiffness": 30.0,
+  "damping": 3.0,
+  "effort_limit_sim": 6.0,
+  "armature": 0.001
+ },
+ "init_state_joint_pos": {
+  "Left_Shoulder_Roll": -1.3,
+  "Right_Shoulder_Roll": 1.3
+ }
+}

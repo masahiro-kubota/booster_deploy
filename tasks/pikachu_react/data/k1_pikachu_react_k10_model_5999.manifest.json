@@ -1,0 +1,29 @@
+{
+ "source": "booster_train logs/rsl_rl/k1_pikachu_react_k10_head_v1sim_headori/2026-11-26_15-54-23_t215_k10_6000/params/env.yaml (sha256 5f279bc3b77e8aded6dbff0cfa5ff3b237cad0588b99f103d94c99095deddc61): actions.joint_pos.scale and clip, commands.motion.motion_file",
+ "action_scale": {
+  ".*_Hip_Pitch": 0.5628954647118317,
+  ".*_Hip_Roll": 0.8858650926968038,
+  ".*_Hip_Yaw": 0.5365343951699267,
+  ".*_Knee_Pitch": 0.46356097093915555,
+  ".*_Ankle_Pitch": 0.26826719758496337,
+  ".*_Ankle_Roll": 0.26826719758496337,
+  ".*_Shoulder_Pitch": 0.8865603569211349,
+  ".*_Shoulder_Roll": 0.8865603569211349,
+  ".*_Elbow_Pitch": 0.8865603569211349,
+  ".*_Elbow_Yaw": 0.8865603569211349,
+  ".*Head.*": 0.05
+ },
+ "action_clip": {
+  "AAHead_yaw": [
+   -1.0297,
+   1.0297
+  ],
+  "Head_pitch": [
+   -0.2967,
+   0.7505
+  ]
+ },
+ "motion_file": "k1_pikachu_react_k10.npz",
+ "motion_file_training": "/media/masa/ssd_data1/booster/booster_assets/motions/K1/k1_pikachu_t215_k10.npz",
+ "motion_file_note": "the training's k1_pikachu_t215_k10.npz is a symlink to k1_pikachu_react_k10.npz (renamed 2026-11-27, sha256 440092dd1781be44...)"
+}
